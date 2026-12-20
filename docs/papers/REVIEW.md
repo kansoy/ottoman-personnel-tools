@@ -1,6 +1,6 @@
 # Note verification
 
-Reviewed 24 October 2026 for version 0.1.7.
+Reviewed 21 December 2026 for version 0.1.8.
 
 Both final PDFs have three A4 pages and Fatih Kansoy in the author metadata. All six rendered pages were visually inspected after the final content update: headings, paragraphs, quotations, commands, references, page numbers and Turkish characters are legible, with no clipping or overlap. The supplied fonts are embedded.
 
@@ -17,5 +17,7 @@ The author block in both language editions links to kansoy@gmail.com and https:/
 The v0.1.6 revision adds bounded recognition of Turkish dative day forms and complete four-digit years attached to named months to the helper and regressions. The paper body is unchanged apart from the release version. All 43 tests pass; source quotations and native dates remain unchanged.
 
 The v0.1.7 revision adds bounded recognition of Turkish ablative day forms and lossless verification of CSV fields larger than the default parser limit. The paper body is unchanged apart from the release version. All 46 tests pass; source quotations and native dates remain unchanged.
+
+The v0.1.8 revision adds cropped numeric quote rejection, month-calendar consistency checks, non-empty direct raw checks, HTR punctuation tolerance on Turkish compound days, reversed-segment and duplicate-biography rejection, typed SQLite analytical views, ordered Katip-Ahval JSONL page batch intake (`sicilahval katip`), and pure-Python EDA CSV/SVG outputs (`sicilahval eda`). The paper body is unchanged apart from the release version and date. All 55 tests pass; source quotations and native dates remain unchanged.
 
 The notes include short excerpts from the two owner-approved real examples. The complete research corpus, original scans and research-specific tables are excluded.

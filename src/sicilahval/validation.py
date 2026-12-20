@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from .util import digest_bytes, json_text, read_json, schema_path
-from .numbers import day_values, literal_values, number_runs, number_spans
+from .numbers import (
+    day_values,
+    literal_values,
+    month_values,
+    number_runs,
+    number_spans,
+    written_number_spans_original,
+)
 
 
 def _type(value: Any) -> str:
@@ -103,20 +110,48 @@ def _numbers(text: str) -> list[Decimal]:
     return list(number_runs(text))
 
 
-def _raw_attached(raw: str, quotes: list[str], *, monetary: bool = False) -> bool:
+_DIGIT_SPAN_RE = re.compile(
+    r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)(?:[.,]\d+)*|[+-]?\d+(?:[.,]\d+)*"
+)
+
+
+def _complete_number_spans(text: str) -> list[tuple[int, int]]:
+    digits = [(m.start(), m.end()) for m in _DIGIT_SPAN_RE.finditer(text)]
+    words = [(start, end) for start, end, _ in written_number_spans_original(text)]
+    return digits + words
+
+
+def _raw_attached(raw: str, citations: list[dict], segments: dict[str, str], *, monetary: bool = False) -> bool:
     if not monetary:
-        return any(raw in quote for quote in quotes)
-    for quote in quotes:
-        # Check the source's complete digit tokens even when raw includes a
-        # currency: "150 kuruş" must not attach to "1150 kuruş". A comma or
-        # full stop extends a number only when another digit follows it.
-        numbers = list(re.finditer(
-            r"[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)(?:[.,]\d+)*|[+-]?\d+(?:[.,]\d+)*", quote))
-        for match in re.finditer(re.escape(raw), quote):
-            if not any(number.start() < match.end() and number.end() > match.start()
-                       and (number.start() < match.start() or number.end() > match.end())
-                       for number in numbers):
-                return True
+        return any(raw in citation["quote"] for citation in citations)
+    for citation in citations:
+        sid, quote = citation["segment_id"], citation["quote"]
+        if raw not in quote:
+            continue
+        seg_text = segments.get(sid)
+        if seg_text is None or quote not in seg_text:
+            # Exact-quote mismatch is reported separately; still check quote locally.
+            spans = _complete_number_spans(quote)
+            for match in re.finditer(re.escape(raw), quote):
+                if not any(n_start < match.end() and n_end > match.start()
+                           and (n_start < match.start() or n_end > match.end())
+                           for n_start, n_end in spans):
+                    return True
+            continue
+        # Check complete digit and written-number tokens against the full source
+        # segment so cropped quotes ("150 kuruş" from "1150 kuruş" or "altı yüz"
+        # from "altı yüz yetmiş beş") cannot pass as complete monetary literals.
+        spans = _complete_number_spans(seg_text)
+        raw_offsets = [(m.start(), m.end()) for m in re.finditer(re.escape(raw), quote)]
+        for q_match in re.finditer(re.escape(quote), seg_text):
+            q_start = q_match.start()
+            for r_start, r_end in raw_offsets:
+                s_start = q_start + r_start
+                s_end = q_start + r_end
+                if not any(n_start < s_end and n_end > s_start
+                           and (n_start < s_start or n_end > s_end)
+                           for n_start, n_end in spans):
+                    return True
     return False
 
 
@@ -170,10 +205,12 @@ def validate_records(records: dict | str | Path, source: dict | str | Path,
         errors.append("Invalid source segment structure")
         return {"valid": False, "errors": errors, "warnings": warnings, "counts": counts}
     segments = {s["segment_id"]: s["text"] for s in segment_list}
+    segment_order = {s["segment_id"]: index for index, s in enumerate(segment_list)}
     if len(segments) != len(segment_list):
         errors.append("Duplicate prepared source segment IDs")
     assignments: Counter = Counter()
     record_ids: set[str] = set()
+    seen_biographies: dict[tuple[tuple[str, ...], str], str] = {}
     for record in data["records"]:
         rid = record["record_id"]
         counts["records"] += 1
@@ -186,6 +223,15 @@ def validate_records(records: dict | str | Path, source: dict | str | Path,
             errors.append(f"{rid}: repeated record segment IDs")
         if not owned <= segments.keys():
             errors.append(f"{rid}: unknown record segment IDs: {sorted(owned - segments.keys())}")
+        elif len(owned) == len(record["segment_ids"]):
+            positions = [segment_order[sid] for sid in record["segment_ids"]]
+            if any(left >= right for left, right in zip(positions, positions[1:])):
+                errors.append(f"{rid}: segment_ids must follow prepared source order")
+        bio_signature = (tuple(sorted(owned)), _fold(record["name_raw"]).strip())
+        if bio_signature in seen_biographies:
+            errors.append(f"{rid}: duplicate biography shares identical segments and name with {seen_biographies[bio_signature]}")
+        else:
+            seen_biographies[bio_signature] = rid
         if not any(record["name_raw"] in segments.get(sid, "") for sid in owned):
             errors.append(f"{rid}: name_raw does not occur in the assigned source text")
         facts = {f["fact_id"]: f for f in record["facts"]}
@@ -211,22 +257,43 @@ def validate_records(records: dict | str | Path, source: dict | str | Path,
                     errors.append(f"{rid}/{key}: exact quotation mismatch in {sid}")
             quotes = [e["quote"] for e in obj["evidence"]]
             raw_key = {"fact": "value_raw", "event": "description_raw", "date": "raw", "payment": "amount_raw"}[kind]
-            if obj["certainty"] == "direct" and obj[raw_key] and not _raw_attached(obj[raw_key], quotes, monetary=kind == "payment"):
+            if obj["certainty"] == "direct" and obj[raw_key] and not _raw_attached(
+                obj[raw_key], obj["evidence"], segments, monetary=kind == "payment"
+            ):
                 errors.append(f"{rid}/{key}: direct {raw_key} does not occur in its evidence quotations")
             if kind == "date":
                 raw = obj["raw"]
                 nums = _numbers(raw)
+                if obj["certainty"] == "direct" and any(obj[k] is not None for k in ("year", "month", "day")) and not raw.strip():
+                    errors.append(f"{rid}/{key}: direct numeric date requires non-empty raw text")
                 if obj["certainty"] == "direct" and obj["year"] is not None and nums and Decimal(obj["year"]) not in nums:
                     errors.append(f"{rid}/{key}: direct numeric year does not occur in date raw text")
-                if obj["certainty"] == "direct" and obj["year"] is not None and not nums:
+                if obj["certainty"] == "direct" and obj["year"] is not None and not nums and raw.strip():
                     warnings.append(f"{rid}/{key}: year literal is not mechanically parsed; inspect its numerical reading")
-                if obj["certainty"] == "direct" and obj["day"] is not None:
+                if obj["certainty"] == "direct" and obj["month"] is not None and raw.strip():
+                    hijri_months, solar_months = month_values(raw)
+                    cal = obj["calendar"]
+                    if cal == "hijri":
+                        if hijri_months and obj["month"] not in hijri_months:
+                            errors.append(f"{rid}/{key}: direct month conflicts with recognizable Hijri month name")
+                        elif not hijri_months and solar_months:
+                            errors.append(f"{rid}/{key}: Hijri calendar conflicts with recognizable Rumi/Gregorian month name")
+                    elif cal in ("rumi", "gregorian", "julian"):
+                        if solar_months and obj["month"] not in solar_months:
+                            errors.append(f"{rid}/{key}: direct month conflicts with recognizable Rumi/Gregorian month name")
+                        elif not solar_months and hijri_months:
+                            errors.append(f"{rid}/{key}: {cal} calendar conflicts with recognizable Hijri month name")
+                    else:
+                        all_months = hijri_months | solar_months
+                        if all_months and obj["month"] not in all_months:
+                            errors.append(f"{rid}/{key}: direct month conflicts with recognizable month name")
+                if obj["certainty"] == "direct" and obj["day"] is not None and raw.strip():
                     days = day_values(raw)
                     if days and obj["day"] not in days:
                         errors.append(f"{rid}/{key}: direct day conflicts with recognizable date raw text")
                     elif not days:
                         warnings.append(f"{rid}/{key}: day literal is not mechanically parsed; inspect its reading")
-                if obj["year"] is not None and obj["certainty"] == "direct":
+                if obj["year"] is not None and obj["certainty"] == "direct" and raw.strip():
                     calendars = _calendar_labels(raw, obj["year"])
                     if calendars and obj["calendar"] not in calendars:
                         errors.append(f"{rid}/{key}: calendar contradicts explicit raw label")
@@ -248,18 +315,21 @@ def validate_records(records: dict | str | Path, source: dict | str | Path,
                     return
                 raw = obj["amount_raw"]
                 if obj["certainty"] == "direct" and amount is not None:
-                    nums = literal_values(raw)
-                    unpaid = re.search(r"\b(?:bila[\s-]*maas|maassiz|ucretsiz|unpaid|without pay|no salary)\b", _fold(raw))
-                    if unpaid and amount != 0:
-                        errors.append(f"{rid}/{key}: nonzero amount contradicts explicit unpaid amount raw text")
-                    elif amount == 0 and not (Decimal(0) in nums or unpaid):
-                        errors.append(f"{rid}/{key}: zero is not supported by an explicit zero/unpaid amount raw text")
-                    elif nums and amount not in nums:
-                        errors.append(f"{rid}/{key}: direct amount does not occur in amount raw text")
-                    elif len(nums) > 1:
-                        warnings.append(f"{rid}/{key}: monetary punctuation has more than one literal reading")
-                    elif not nums and not unpaid:
-                        warnings.append(f"{rid}/{key}: amount literal is not mechanically parsed; inspect its numerical reading")
+                    if not raw.strip():
+                        errors.append(f"{rid}/{key}: direct numeric payment requires non-empty amount_raw text")
+                    else:
+                        nums = literal_values(raw)
+                        unpaid = re.search(r"\b(?:bila[\s-]*maas|maassiz|ucretsiz|unpaid|without pay|no salary)\b", _fold(raw))
+                        if unpaid and amount != 0:
+                            errors.append(f"{rid}/{key}: nonzero amount contradicts explicit unpaid amount raw text")
+                        elif amount == 0 and not (Decimal(0) in nums or unpaid):
+                            errors.append(f"{rid}/{key}: zero is not supported by an explicit zero/unpaid amount raw text")
+                        elif nums and amount not in nums:
+                            errors.append(f"{rid}/{key}: direct amount does not occur in amount raw text")
+                        elif len(nums) > 1:
+                            warnings.append(f"{rid}/{key}: monetary punctuation has more than one literal reading")
+                        elif not nums and not unpaid:
+                            warnings.append(f"{rid}/{key}: amount literal is not mechanically parsed; inspect its numerical reading")
                 if obj["certainty"] == "direct":
                     for field in ("currency_raw", "period_raw"):
                         if obj[field] and not any(obj[field] in q for q in quotes):

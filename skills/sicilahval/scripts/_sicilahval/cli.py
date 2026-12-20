@@ -10,9 +10,11 @@ from xml.etree import ElementTree as ET
 
 from . import __version__
 from .demo import write_demo
+from .eda import run_eda
 from .export import export_records
 from .install import install_skill
 from .intake import prepare_source
+from .katip_bridge import run_katip_pipeline
 from .util import read_json, schema_path, write_json
 from .validation import validate_records
 
@@ -47,6 +49,18 @@ def main(argv: list[str] | None = None) -> int:
     install.add_argument("--target", choices=("codex", "claude", "agents"), default="codex")
     install.add_argument("--scope", choices=("project", "user"), default="project")
     install.add_argument("--path", help="Custom parent directory; creates PARENT/sicilahval")
+    eda = commands.add_parser("eda", help="Generate flat econometric CSVs, summary statistics and SVGs from an export")
+    eda.add_argument("export_dir")
+    eda.add_argument("--out", required=True)
+    katip = commands.add_parser("katip", help="Run end-to-end Katip-Ahval JSONL -> validate -> export -> EDA pipeline")
+    katip.add_argument("input", nargs="?", help="Katip-Ahval JSONL page batch (omit with --demo-synthetic)")
+    katip.add_argument("--out", required=True)
+    katip.add_argument("--language", choices=("en", "tr"), default="en")
+    katip.add_argument("--records", help="Pre-extracted records.json to validate, export and analyse")
+    katip.add_argument("--reader", help="Pluggable local reader command accepting <source.json> <records.json>")
+    katip.add_argument("--demo-synthetic", action="store_true", help="Run the two-page synthetic Antranik Efendi demonstration")
+    for name in ("title", "author", "citation", "url"):
+        katip.add_argument("--" + name)
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
@@ -66,6 +80,21 @@ def main(argv: list[str] | None = None) -> int:
             result = write_demo(args.out, args.language, args.example, synthetic=args.synthetic)
         elif args.command == "install-skill":
             result = install_skill(args.target, args.scope, args.path)
+        elif args.command == "eda":
+            result = run_eda(args.export_dir, args.out)
+        elif args.command == "katip":
+            result = run_katip_pipeline(
+                args.input,
+                args.out,
+                language=args.language,
+                records_path=args.records,
+                reader_cmd=args.reader,
+                synthetic_demo=args.demo_synthetic,
+                title=args.title,
+                author=args.author,
+                citation=args.citation,
+                url=args.url,
+            )
         else:
             result = read_json(schema_path())
             if args.out:

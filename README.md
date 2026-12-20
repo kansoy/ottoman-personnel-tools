@@ -11,12 +11,12 @@ The LLM reads and structures the source. Python prepares the text, validates quo
 Python 3.10 or later:
 
 ```sh
-python -m pip install "sicilahval @ git+https://github.com/kansoy/ottoman-personnel-tools.git@v0.1.7"
+python -m pip install "sicilahval @ git+https://github.com/kansoy/ottoman-personnel-tools.git@v0.1.8"
 sicilahval install-skill --target codex --scope user
 # Or: sicilahval install-skill --target claude --scope user
 ```
 
-Use `--scope project` for the current project, `--target agents` for a shared Agent Skills directory, or `--path` for a custom parent directory. The [standalone skill](skills/sicilahval) includes Python helpers; an uploadable ZIP is on the [release page](https://github.com/kansoy/ottoman-personnel-tools/releases/tag/v0.1.7). A host with file access and Python execution is required; skill discovery varies by client.
+Use `--scope project` for the current project, `--target agents` for a shared Agent Skills directory, or `--path` for a custom parent directory. The [standalone skill](skills/sicilahval) includes Python helpers; an uploadable ZIP is on the [release page](https://github.com/kansoy/ottoman-personnel-tools/releases/tag/v0.1.8). A host with file access and Python execution is required; skill discovery varies by client.
 
 ## Use
 
@@ -31,9 +31,12 @@ sicilahval prepare records.docx --out work --language en
 # The LLM reads the text and writes work/records.json.
 sicilahval validate work/records.json --source work/source.json
 sicilahval export work/records.json --source work/source.json --out data
+sicilahval eda data --out eda
+# Or run an end-to-end Katip-Ahval JSONL batch (or synthetic demo):
+sicilahval katip --demo-synthetic --out katip-demo --language en
 ```
 
-TXT, Markdown, DOCX, text PDF, HTML, RTF and ODT are supported. Text PDFs require `pypdf` (use `sicilahval[pdf]` in the installation command); the other readers use the Python standard library. For scans and images, the skill uses an available transcription/OCR workflow and retains its review limits. See [tested formats](docs/validation.md).
+TXT, Markdown, DOCX, text PDF, HTML, RTF, ODT and Katip-Ahval JSONL page batches are supported. Text PDFs require `pypdf` (use `sicilahval[pdf]` in the installation command); the other readers, typed SQLite analytical views and pure-Python EDA figures use the Python standard library. For scans and images, the skill uses an available transcription/OCR workflow and retains its review limits. See [tested formats](docs/validation.md).
 
 ## Examples and checks
 
@@ -56,7 +59,7 @@ Mechanical validation cannot prove historical accuracy or complete semantic extr
 
 ## Cite
 
-Kansoy, Fatih. 2026. *sicilahval: Evidence-linked extraction of Ottoman personnel records*. Version 0.1.7. https://github.com/kansoy/ottoman-personnel-tools.
+Kansoy, Fatih. 2026. *sicilahval: Evidence-linked extraction of Ottoman personnel records*. Version 0.1.8. https://github.com/kansoy/ottoman-personnel-tools.
 
 [CITATION.cff](CITATION.cff) · [BibTeX](docs/citation.bib) · [English methods note](docs/papers/sicilahval_en.pdf) · [Türkçe yöntem notu](docs/papers/sicilahval_tr.pdf)
 

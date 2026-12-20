@@ -83,8 +83,8 @@ def main() -> None:
             ],
         }
     receipt = {
-        "version": "0.1.7",
-        "release_date": "2026-10-24",
+        "version": "0.1.8",
+        "release_date": "2026-12-21",
         "toolchain": "latexmk with pdfLaTeX; Poppler pdfinfo and pdftotext",
         "notes": checks,
         "visual_review": "See REVIEW.md; mechanical checks do not establish visual quality.",

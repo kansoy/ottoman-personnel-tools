@@ -1,6 +1,8 @@
 """Preserve native file hashes and stable text segments without OCR."""
 from __future__ import annotations
 
+import json
+import math
 import re
 import shutil
 import zipfile
@@ -139,6 +141,110 @@ def _pdf_segments(path: Path) -> tuple[list[dict], list[str]]:
     return segments, warnings
 
 
+def _katip_jsonl_segments(raw: bytes) -> tuple[list[dict], list[dict], list[str]]:
+    """Read Katip-Ahval JSONL page transcripts with immutable page locators."""
+    text_body = utf8(raw)
+    segments: list[dict] = []
+    pages: list[dict] = []
+    warnings: list[str] = [
+        "Katip JSONL transcripts are machine-generated; page-level agreement_Ai is a triage signal, not field-level accuracy."
+    ]
+    seen_pages: set[tuple[str, str]] = set()
+    last_order_by_reg: dict[str, int] = {}
+    empty_pages: list[str] = []
+    flagged_pages: list[str] = []
+    non_monotonic = False
+    page_index = 0
+    for line_num, raw_line in enumerate(text_body.splitlines(), 1):
+        if not raw_line.strip():
+            continue
+        page_index += 1
+        try:
+            obj = json.loads(raw_line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSONL on line {line_num}: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValueError(f"JSONL line {line_num} must be a JSON object")
+        page_text = obj.get("text")
+        if not isinstance(page_text, str):
+            raise ValueError(f"JSONL line {line_num} requires a string 'text' field")
+        register_id = str(obj.get("register_id") or "unknown")
+        page_id = str(obj.get("page_id") or f"p{page_index:04d}")
+        if (register_id, page_id) in seen_pages:
+            raise ValueError(f"Duplicate page entry in JSONL: {register_id}/{page_id}")
+        seen_pages.add((register_id, page_id))
+        page_order = obj.get("page_order", page_index)
+        if isinstance(page_order, bool) or not isinstance(page_order, int):
+            raise ValueError(f"JSONL line {line_num} page_order must be an integer")
+        if register_id in last_order_by_reg and page_order < last_order_by_reg[register_id]:
+            non_monotonic = True
+        last_order_by_reg[register_id] = page_order
+        agreement = obj.get("agreement_Ai")
+        if agreement is not None:
+            if isinstance(agreement, bool) or not isinstance(agreement, (int, float)) or not math.isfinite(agreement):
+                raise ValueError(f"JSONL line {line_num} agreement_Ai must be a finite number or null")
+            agreement = float(agreement)
+            if not (0.0 <= agreement <= 1.0):
+                raise ValueError(f"JSONL line {line_num} agreement_Ai must lie in [0, 1]")
+        review_flag = obj.get("review_flag")
+        if review_flag is not None and not isinstance(review_flag, bool):
+            raise ValueError(f"JSONL line {line_num} review_flag must be a boolean or null")
+        if review_flag is True:
+            flagged_pages.append(f"{register_id}/{page_id}")
+        model = obj.get("model")
+        if model is not None and not isinstance(model, str):
+            raise ValueError(f"JSONL line {line_num} model must be a string or null")
+        known_keys = {"register_id", "page_id", "page_order", "text", "agreement_Ai", "review_flag", "model"}
+        extra = {k: v for k, v in obj.items() if k not in known_keys}
+        page_line_indices: list[int] = []
+        cursor = 0
+        line_no = 0
+        for chunk in page_text.splitlines(keepends=True):
+            line_no += 1
+            stripped_nl = chunk.rstrip("\r\n")
+            char_start = cursor
+            char_end = cursor + len(stripped_nl)
+            cursor += len(chunk)
+            if stripped_nl.strip():
+                page_line_indices.append(len(segments))
+                segments.append({
+                    "text": stripped_nl,
+                    "locator": {
+                        "part": "katip_page",
+                        "register_id": register_id,
+                        "page_id": page_id,
+                        "page_order": page_order,
+                        "line": line_no,
+                        "char_start": char_start,
+                        "char_end": char_end,
+                        "agreement_Ai": agreement,
+                        "review_flag": review_flag,
+                        "model": model,
+                    },
+                })
+        if not page_line_indices:
+            empty_pages.append(f"{register_id}/{page_id}")
+        pages.append({
+            "register_id": register_id,
+            "page_id": page_id,
+            "page_order": page_order,
+            "agreement_Ai": agreement,
+            "review_flag": review_flag,
+            "model": model,
+            "line_count": len(page_line_indices),
+            "char_count": len(page_text),
+            "_segment_indices": page_line_indices,
+            "extra": extra,
+        })
+    if non_monotonic:
+        warnings.append("JSONL page_order is non-monotonic within a register; review biography boundaries carefully.")
+    if empty_pages:
+        warnings.append("Katip JSONL pages with no text: " + ", ".join(empty_pages))
+    if flagged_pages:
+        warnings.append("Katip pages flagged for human verification: " + ", ".join(flagged_pages))
+    return segments, pages, warnings
+
+
 def prepare_source(input_path: str | Path, out: str | Path, language: str = "en", *,
                    title: str | None = None, author: str | None = None,
                    citation: str | None = None, url: str | None = None) -> dict:
@@ -151,10 +257,13 @@ def prepare_source(input_path: str | Path, out: str | Path, language: str = "en"
     suffix = path.suffix.lower()
     raw = path.read_bytes()
     warnings: list[str] = []
+    pages: list[dict] | None = None
     if suffix in (".txt", ".md", ".markdown"):
         text = utf8(raw)
         segments = [{"text": line, "locator": {"part": "text", "line": number}}
                     for number, line in enumerate(text.splitlines(), 1) if line.strip()]
+    elif suffix == ".jsonl":
+        segments, pages, warnings = _katip_jsonl_segments(raw)
     elif suffix == ".docx":
         segments, warnings = _docx_segments(path)
     elif suffix == ".pdf":
@@ -166,18 +275,23 @@ def prepare_source(input_path: str | Path, out: str | Path, language: str = "en"
     elif suffix == ".rtf":
         segments, warnings = rtf_segments(raw)
     else:
-        raise ValueError("Supported inputs: .txt, .md, .docx, text-based .pdf, .html/.htm, .odt, common .rtf")
+        raise ValueError("Supported inputs: .txt, .md, .jsonl, .docx, text-based .pdf, .html/.htm, .odt, common .rtf")
     if not segments:
         raise ValueError("No text was extracted. Supply a transcription or separately reviewed OCR text.")
     sha256 = digest_bytes(raw)
     source_id = "src-" + sha256[:16]
     for number, segment in enumerate(segments, 1):
         segment["segment_id"] = f"s{number:06d}"
-    source = {"schema_version": "1.0", "source_id": source_id, "sha256": sha256,
+    source: dict = {"schema_version": "1.0", "source_id": source_id, "sha256": sha256,
               "file_name": path.name, "format": suffix.lstrip("."), "language": language,
               "metadata": {"title": title, "author": author, "citation": citation, "url": url},
               "warnings": warnings, "segments": segments,
               "text_sha256": digest_bytes(json_text(segments).encode("utf-8"))}
+    if pages is not None:
+        for page in pages:
+            indices = page.pop("_segment_indices")
+            page["segment_ids"] = [segments[idx]["segment_id"] for idx in indices]
+        source["pages"] = pages
     target = new_directory(out)
     write_json(target / "source.json", source)
     write_json(target / "records.template.json", {"schema_version": "1.0", "source_id": source_id,

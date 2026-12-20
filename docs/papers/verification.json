@@ -1,6 +1,6 @@
 {
-  "version": "0.1.7",
-  "release_date": "2026-10-24",
+  "version": "0.1.8",
+  "release_date": "2026-12-21",
   "toolchain": "latexmk with pdfLaTeX; Poppler pdfinfo and pdftotext",
   "notes": {
     "en": {
@@ -8,8 +8,8 @@
       "pages": 3,
       "author": "Fatih Kansoy",
       "title": "sicilahval: From personnel biographies to auditable data",
-      "sha256": "711b5dbfe7909fea05a7c602a349e1c4e448f0ee6e300ffb7186ee0037a4b0b5",
-      "bytes": 213672,
+      "sha256": "ffbfb0cb486ff1c24b0ce291f1542fe62195a5143b713c10b4e3cd13d4ab09c2",
+      "bytes": 213666,
       "source": "en/main.tex",
       "checks": [
         "exactly_three_pages",
@@ -29,8 +29,8 @@
       "pages": 3,
       "author": "Fatih Kansoy",
       "title": "sicilahval: Memur biyografilerinden denetlenebilir veriye",
-      "sha256": "fc0287fbcd111ab91a2b6a334957b5e26c7f27a6e5a8a258ee04b61d3dd9e2d6",
-      "bytes": 213933,
+      "sha256": "54549266c128b58c686dd09d5770fcc823d2ed4a7e11cc172b0a4c9f0e01706a",
+      "bytes": 213927,
       "source": "tr/main.tex",
       "checks": [
         "exactly_three_pages",

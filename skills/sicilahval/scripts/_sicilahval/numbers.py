@@ -19,6 +19,18 @@ EN = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
       "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 
 
+def fold_with_map(text: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    mapping: list[int] = []
+    for index, char in enumerate(text):
+        piece = "".join(c for c in unicodedata.normalize("NFKD", char.lower().replace("ı", "i"))
+                        if not unicodedata.combining(c))
+        for folded_char in piece:
+            chars.append(folded_char)
+            mapping.append(index)
+    return "".join(chars), mapping
+
+
 def fold(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower().replace("ı", "i"))
                    if not unicodedata.combining(c))
@@ -99,8 +111,104 @@ def number_spans(text: str) -> list[tuple[int, int, set[Decimal]]]:
     return matches
 
 
+def written_number_spans_original(text: str) -> list[tuple[int, int, set[Decimal]]]:
+    """Return written cardinal spans mapped back to original string offsets."""
+    folded, mapping = fold_with_map(text)
+    if not folded:
+        return []
+    matches: list[tuple[int, int, set[Decimal]]] = []
+    for words, scales in ((TR, ("yuz", "bin", "milyon", "bucuk")), (EN, ("hundred", "thousand", "million"))):
+        tokens = "|".join(sorted(set(words) | set(scales), key=len, reverse=True))
+        if words is EN:
+            with_and = r"(?:hundred|thousand|million)[\s-]+and(?=[\s-]+(?:" + tokens + r")(?!\w))"
+            tokens = with_and + "|" + tokens
+        for match in re.finditer(r"(?<!\w)(?:" + tokens + r")(?:[\s-]*(?:" + tokens + r"))*(?!\w)", folded):
+            values = literal_values(match.group())
+            if not values:
+                continue
+            orig_start = mapping[match.start()]
+            orig_end = mapping[match.end() - 1] + 1
+            while orig_end < len(text) and unicodedata.combining(text[orig_end]):
+                orig_end += 1
+            matches.append((orig_start, orig_end, values))
+    return matches
+
+
 def number_runs(text: str) -> set[Decimal]:
     return set().union(*(values for _, _, values in number_spans(text)))
+
+
+_TR_MONTH_SUFFIX = (
+    r"(?:(?:s|n|y)?(?:i|u)?(?:n(?:in|de|da|e|a|den|dan|deki|daki))?"
+    r"|(?:i|u)?(?:nde|nda|ne|na|nden|ndan|ndeki|ndaki)"
+    r"|de|da|te|ta|den|dan|ten|tan|deki|daki|e|a|i|u)?"
+)
+
+_HIJRI_MONTH_PATTERNS: tuple[tuple[int, str], ...] = (
+    (1, r"muharrem"),
+    (2, r"safer"),
+    (3, r"rebiu['’\- ]?l[\- ]?evvel|rebiulevvel|rabi['’\- ]?al[\- ]?awwal"),
+    (4, r"rebiu['’\- ]?l[\- ]?ahire?|rebiulahire?|rebiu['’\- ]?s[\- ]?sani|rebiussani|rabi['’\- ]?al[\- ]?thani"),
+    (5, r"cemaziy[eu]['’\- ]?l[\- ]?evvel|cemaziyelevvel|cemaziyulevvel|jumada['’\- ]?al[\- ]?awwal"),
+    (6, r"cemaziy[eu]['’\- ]?l[\- ]?ahire?|cemaziyelahire?|cemaziyulahire?|jumada['’\- ]?al[\- ]?thani"),
+    (7, r"rece[bp]|rajab"),
+    (8, r"saban|shaban"),
+    (9, r"ramazan|ramadan"),
+    (10, r"sevval|shawwal"),
+    (11, r"zi['’\- ]?l[\- ]?kade|zilkade|dhu['’\- ]?al[\- ]?qadah"),
+    (12, r"zi['’\- ]?l[\- ]?hicce|zilhicce|dhu['’\- ]?al[\- ]?hijjah"),
+)
+
+_SOLAR_MONTH_PATTERNS_TR: tuple[tuple[int, str], ...] = (
+    (1, r"kanun[\- ]?[iu][\- ]?sani|kanunusani|kanunisani|ocak"),
+    (2, r"subat"),
+    (3, r"mart"),
+    (4, r"nisan"),
+    (5, r"mayis"),
+    (6, r"haziran"),
+    (7, r"temmuz"),
+    (8, r"agustos"),
+    (9, r"eylul"),
+    (10, r"tesrin[\- ]?i[\- ]?evvel|tesrinievvel|ekim"),
+    (11, r"tesrin[\- ]?i[\- ]?sani|tesrinisani|kasim"),
+    (12, r"kanun[\- ]?[iu][\- ]?evvel|kanunuevvel|kanunievvel|aralik"),
+)
+
+_SOLAR_MONTH_PATTERNS_EN: tuple[tuple[int, str], ...] = (
+    (1, r"january"),
+    (2, r"february"),
+    (3, r"march"),
+    (4, r"april"),
+    (5, r"may"),
+    (6, r"june"),
+    (7, r"july"),
+    (8, r"august"),
+    (9, r"september"),
+    (10, r"october"),
+    (11, r"november"),
+    (12, r"december"),
+)
+
+
+def month_values(text: str) -> tuple[set[int], set[int]]:
+    """Return (hijri_months, solar_months) recognized from explicit month names.
+
+    Solar (Rumi/Gregorian/Julian) months use civil numbering (Jan/Kanunusani=1 ..
+    Dec/Kanunuevvel=12), matching Ottoman archival extraction conventions.
+    """
+    raw = fold(text)
+    hijri: set[int] = set()
+    solar: set[int] = set()
+    for month, stem in _HIJRI_MONTH_PATTERNS:
+        if re.search(r"(?<![a-z])(?:" + stem + r")" + _TR_MONTH_SUFFIX + r"(?![a-z])", raw):
+            hijri.add(month)
+    for month, stem in _SOLAR_MONTH_PATTERNS_TR:
+        if re.search(r"(?<![a-z])(?:" + stem + r")" + _TR_MONTH_SUFFIX + r"(?![a-z])", raw):
+            solar.add(month)
+    for month, word in _SOLAR_MONTH_PATTERNS_EN:
+        if re.search(r"(?<![a-z])" + word + r"(?![a-z])", raw):
+            solar.add(month)
+    return hijri, solar
 
 
 def day_values(text: str) -> set[int]:
@@ -138,7 +246,7 @@ def day_values(text: str) -> set[int]:
             prefix = {1: "on", 2: "yirmi", 3: "otuz"}[tens]
             candidates = tuple(prefix + " " + form for form in forms[unit])
         for candidate in candidates:
-            pattern = r"(?<!\w)" + r"\s*".join(map(re.escape, candidate.split())) + r"(?!\w)"
+            pattern = r"(?<!\w)" + r"[\s,.;:-]*".join(map(re.escape, candidate.split())) + r"(?!\w)"
             matches.extend((m.start(), m.end(), value) for m in re.finditer(pattern, raw))
     matches.extend((m.start(), m.end(), 1) for m in re.finditer(r"(?<!\w)gurre(?:si(?:nde|nden|nin|ne)?|sinde)?(?!\w)", raw))
     english = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
@@ -147,7 +255,7 @@ def day_values(text: str) -> set[int]:
                18: "eighteenth", 19: "nineteenth", 20: "twentieth", 30: "thirtieth"}
     for value in range(1, 32):
         phrase = english.get(value) or ("twenty" if value < 30 else "thirty") + " " + english[value % 10]
-        pattern = r"(?<!\w)" + r"[\s-]+".join(map(re.escape, phrase.split())) + r"(?!\w)"
+        pattern = r"(?<!\w)" + r"[\s,-]+".join(map(re.escape, phrase.split())) + r"(?!\w)"
         matches.extend((m.start(), m.end(), value) for m in re.finditer(pattern, raw))
     selected = []
     for begin, end, value in sorted(matches, key=lambda item: (-(item[1] - item[0]), item[0])):
